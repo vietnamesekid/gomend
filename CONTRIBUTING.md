@@ -54,6 +54,8 @@ Each package has one package comment, in one file only:
 
 Every exported name has a doc comment that starts with that name. Comments explain behavior and reasons, not what the code already says.
 
+Constants use MixedCaps like all other names, never `ALL_CAPS`. Constants that belong together share a prefix or a suffix, as in `maxSequences` and `maxSends`.
+
 ## Adding an analyzer
 
 1. Create `passes/<name>`. The name is one lowercase word of at most 12 letters, and is the same for the directory, the package and the analyzer.
