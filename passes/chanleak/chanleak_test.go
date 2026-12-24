@@ -114,7 +114,7 @@ func TestNoGraph(t *testing.T) {
 }
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), Analyzer, "basic", "basic/command")
+	analysistest.Run(t, analysistest.TestData(), Analyzer, "basic", "basic/command", "multisend", "twochannels")
 }
 
 // TestDiagnostic checks the parts of a diagnostic that depend on positions.
@@ -124,7 +124,7 @@ func TestDiagnostic(t *testing.T) {
 func cond() bool
 
 func returns() int {
-	ch := make(chan int) // want "function can return at line 11 without"
+	ch := make(chan int) // want "function can return at line 11 before the value"
 	go func() {
 		ch <- 1
 	}()
@@ -138,7 +138,7 @@ func returns() int {
 }
 
 func ends() {
-	ch := make(chan int) // want "function can return at line 25 without"
+	ch := make(chan int) // want "function can return at line 25 before the value"
 	go func() { ch <- 1 }()
 	if cond() {
 		<-ch
@@ -146,7 +146,7 @@ func ends() {
 }
 
 func firstInSource() int {
-	ch := make(chan int) // want "function can return at line 34 without"
+	ch := make(chan int) // want "function can return at line 34 before the value"
 	go func() { ch <- 1 }()
 	if cond() {
 		goto last
@@ -165,6 +165,39 @@ func replaced() {
 		ch := make(chan int) // want "replaced"
 		go func() { ch <- 1 }()
 	}
+}
+
+func secondSend() {
+	ch := make(chan int) // want "function can return at line 56 before the value"
+	go func() {
+		ch <- 1
+		ch <- 2
+	}()
+	<-ch
+}
+
+func eitherSend() {
+	ch := make(chan int) // want "function can return at line 69 before the value"
+	go func() {
+		if cond() {
+			goto last
+		}
+		ch <- 1
+		return
+	last:
+		ch <- 2
+	}()
+}
+
+func eitherSender() {
+	ch := make(chan int) // want "function can return at line 80 before the value"
+	go func() {
+		if cond() {
+			return
+		}
+		ch <- 1
+	}()
+	go func() { ch <- 2 }()
 }
 `
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})
@@ -204,8 +237,95 @@ func replaced() {
 		"\t34:2: the function returns here",
 		"44:9 make(chan int)",
 		"\t45:15 ch <- 1: the goroutine blocks here",
+		"50:8 make(chan int)",
+		"\t53:3 ch <- 2: the goroutine blocks here",
+		"\t56:1: the function returns here",
+		"59:8 make(chan int)",
+		"\t64:3 ch <- 1: the goroutine blocks here",
+		"\t69:1: the function returns here",
+		"72:8 make(chan int)",
+		"\t77:3 ch <- 1: the goroutine blocks here",
+		"\t80:1: the function returns here",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+}
+
+// TestLimits checks code that just meets a limit of the analyzer, and code that
+// just exceeds it.
+func TestLimits(t *testing.T) {
+	// sequences returns a sender with n sequences: one is empty, and the others
+	// have four sends each.
+	sequences := func(n int) string {
+		var b strings.Builder
+		b.WriteString("\tgo func() {\n\t\tswitch number() {\n")
+		for i := range n - 1 {
+			fmt.Fprintf(&b, "\t\tcase %d:\n", i)
+			for bit := range 4 {
+				fmt.Fprintf(&b, "\t\t\t%c <- 1\n", "ab"[i>>bit&1])
+			}
+		}
+		b.WriteString("\t\t}\n\t}()\n")
+		return b.String()
+	}
+	sends := func(n int) string {
+		return "\tgo func() {\n" + strings.Repeat("\t\ta <- 1\n", n) + "\t}()\n\tgo func() { b <- 1 }()\n"
+	}
+	// deferred returns a sender that never ends, and so has only one sequence.
+	// It can defer the closes of n channels, in 2^(n-1) ways if those that are
+	// the beginning of another do not count.
+	deferred := func(n int) string {
+		var channels, sends, closes strings.Builder
+		for i := range n {
+			fmt.Fprintf(&channels, "\tc%d := make(chan int)\n", i)
+			fmt.Fprintf(&sends, "\t\tc%d <- 1\n", i)
+			fmt.Fprintf(&closes, "\t\tif cond() {\n\t\t\tdefer close(c%d)\n\t\t}\n", i)
+		}
+		return channels.String() + "\tgo func() {\n\t\ta <- 1\n\t\tb <- 1\n" + sends.String() + closes.String() + "\t\tfor {\n\t\t}\n\t}()\n\tif cond() {\n\t\treturn\n\t}\n\t<-a\n"
+	}
+	// The channels a and b are judged separately in these functions. The walk
+	// has two states for the events of the channel, one for the end of the first
+	// block, and two for each branch. It starts again for each sequence.
+	const oneSequence = "\tgo func() { a <- 1 }()\n\tgo func() { b <- 1 }()\n"
+	const twoSequences = "\tgo func() {\n\t\tif cond() {\n\t\t\ta <- 1\n\t\t}\n\t}()\n\tgo func() { b <- 1 }()\n"
+	branches := func(n int) string { return strings.Repeat("\tif cond() {\n\t\tuse()\n\t}\n", n) }
+
+	var src strings.Builder
+	src.WriteString("package p\n\nfunc cond() bool\nfunc number() int\nfunc use()\n")
+	for _, test := range []struct {
+		name string
+		body string
+		want string // channels that are reported, of a and b
+	}{
+		{"okSixteenSequences", sequences(16), "ab"},
+		{"tooManySequences", sequences(17), ""},
+		{"farTooManySequences", "\tgo func() {\n" + strings.Repeat("\t\tif cond() {\n\t\t\ta <- 1\n\t\t} else {\n\t\t\tb <- 1\n\t\t}\n", 40) + "\t}()\n", ""},
+		{"eightSends", sends(8), "ab"},
+		{"tooManySends", sends(9), "b"},
+		{"combinations", sequences(4) + sequences(16), "ab"},
+		{"tooManyCombinations", sequences(5) + sequences(13), ""},
+		{"deferred", deferred(5), "ab"},
+		{"tooManyDeferred", deferred(6), ""},
+		{"states", oneSequence + branches(4998), "ab"},
+		{"tooManyStates", oneSequence + branches(4999), ""},
+		{"statesOfTwoSequences", twoSequences + branches(2498), "ab"},
+		{"tooManyStatesOfTwoSequences", twoSequences + branches(2499), "b"},
+	} {
+		fmt.Fprintf(&src, "\nfunc %s() {\n", test.name)
+		for _, ch := range []string{"a", "b"} {
+			fmt.Fprintf(&src, "\t%s := make(chan int)", ch)
+			if strings.Contains(test.want, ch) {
+				fmt.Fprintf(&src, " // want \"sending to %s: function can return\"", ch)
+			}
+			src.WriteString("\n")
+		}
+		_, _ = src.WriteString(test.body + "}\n")
+	}
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	analysistest.Run(t, dir, Analyzer, "p")
 }

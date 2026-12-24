@@ -31,7 +31,7 @@ func value(v int) int    { return v }
 // Returns.
 
 func badReturnOnError() (int, error) {
-	ch := make(chan int) // want "^chanleak: goroutine may block forever sending to ch: function can return at line [0-9]+ without receiving$"
+	ch := make(chan int) // want "^chanleak: goroutine may block forever sending to ch: function can return at line [0-9]+ before the value is received$"
 	go func() { ch <- 1 }()
 	if _, err := work(); err != nil {
 		return 0, err
@@ -619,6 +619,37 @@ func okEndlessLoop() {
 	}
 }
 
+// The analyzer does not know how often a loop receives. It assumes that the loop
+// receives everything.
+func missedReceiveInLoop() {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	for cond() {
+		<-ch
+	}
+}
+
+func badReceiveFromOtherInLoop(other chan int) {
+	ch := make(chan int) // want "sending to ch: function can return"
+	go func() { ch <- 1 }()
+	for cond() {
+		<-other
+	}
+}
+
+func okReceiveInLoopUntilDone() {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	for done := false; !done; {
+		select {
+		case <-ch:
+			done = true
+		case <-time.After(time.Second):
+			use()
+		}
+	}
+}
+
 func badLoopWithBreak() {
 	ch := make(chan int) // want "sending to ch: function can return"
 	go func() { ch <- 1 }()
@@ -1035,11 +1066,38 @@ func badForTrueAnd(n int) {
 	}
 }
 
-// The receive never happens. The analyzer assumes that it does.
-func missedReceiveInOperandThatNeverRuns() int {
-	ch := make(chan int)
+// The receive never happens, because the left operand decides the result.
+func badReceiveInOperandThatNeverRuns() int {
+	ch := make(chan int) // want "sending to ch: function can return"
 	go func() { ch <- 1 }()
 	if disabled && <-ch == 1 {
+		return 1
+	}
+	return 0
+}
+
+func badReceiveInOperandAfterTrue() int {
+	ch := make(chan int) // want "sending to ch: function can return"
+	go func() { ch <- 1 }()
+	if enabled || <-ch == 1 {
+		return 1
+	}
+	return 0
+}
+
+func okReceiveInOperandThatAlwaysRuns() int {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	if enabled && <-ch == 1 {
+		return 1
+	}
+	return 0
+}
+
+func okReceiveBeforeOperandThatNeverRuns() int {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	if <-ch == 1 && disabled && cond() {
 		return 1
 	}
 	return 0
@@ -1190,7 +1248,7 @@ func okLoopBreakBeforeStart() {
 
 func badEndlessLoopTimeout() {
 	for {
-		ch := make(chan int) // want "^chanleak: goroutine may block forever sending to ch: the channel can be replaced by a new one without receiving$"
+		ch := make(chan int) // want "^chanleak: goroutine may block forever sending to ch: the channel can be replaced by a new one before the value is received$"
 		go func() { ch <- 1 }()
 		select {
 		case <-ch:
@@ -1580,64 +1638,7 @@ func badSendInSelectWithOneCase() {
 	}()
 }
 
-// Channels that are understood, but that the analyzer does not judge yet.
-
-func silentTwoSenders() {
-	ch := make(chan int)
-	go func() { ch <- 1 }()
-	go func() { ch <- 2 }()
-}
-
-func silentTwoSends() {
-	ch := make(chan int)
-	go func() {
-		ch <- 1
-		ch <- 2
-	}()
-}
-
-func silentTwoSendsInSelect() {
-	ch := make(chan int)
-	go func() {
-		select {
-		case ch <- 1:
-		}
-		select {
-		case ch <- 2:
-		}
-	}()
-}
-
-func silentSendInEachBranch() {
-	ch := make(chan int)
-	go func() {
-		if cond() {
-			ch <- 1
-		} else {
-			ch <- 2
-		}
-	}()
-}
-
-// The channels must not be judged one by one. This function is correct.
-func okTwoChannelsOneSelect() (int, error) {
-	res := make(chan int)
-	errc := make(chan error)
-	go func() {
-		v, err := work()
-		if err != nil {
-			errc <- err
-			return
-		}
-		res <- v
-	}()
-	select {
-	case v := <-res:
-		return v, nil
-	case err := <-errc:
-		return 0, err
-	}
-}
+// Channels that the analyzer gives up because of another channel of the sender.
 
 // The sender of first also closes second.
 func silentOtherChannelClosed() {
@@ -1658,6 +1659,8 @@ func badOtherChannelNotClosed() {
 	}()
 	go func() { second <- 1 }()
 }
+
+// Goroutines that are started repeatedly. The analyzer does not judge them yet.
 
 func silentStartInLoop() {
 	ch := make(chan int)

@@ -3,7 +3,7 @@
 gomend finds bugs in Go programs that the compiler and `go vet` do not report, and fixes them when the fix is known to be safe.
 
 > [!WARNING]
-> gomend is at an early stage, and there is no release. `chanleak`, its first analyzer for bugs, finds only the simplest form of the problem below: one goroutine that sends one value. It can still report correct code, for example when [two conditions always agree](passes/chanleak/doc.go). It does not suggest or apply any fixes yet.
+> gomend is at an early stage, and there is no release. `chanleak`, its first analyzer for bugs, is not complete: it does not yet understand goroutines that are started in a loop and share a channel, or that send in a loop. It can still report correct code, for example when [two conditions always agree](passes/chanleak/doc.go). It does not suggest or apply any fixes yet.
 
 ## The problem
 
@@ -45,7 +45,7 @@ gomend reports this function. It does not make the change for you yet, but that 
 
 | Analyzer | Finds | Status |
 |---|---|---|
-| `chanleak` | Goroutines that may block forever sending on a channel | In development: reports the simplest form |
+| `chanleak` | Goroutines that may block forever sending on a channel | In development: does not analyze goroutines that send in a loop, or that a loop starts for the same channel |
 | `badignore` | `gomend:ignore` comments that have no effect | Working |
 | `atomicmix` | Variables accessed both through `sync/atomic` and directly | Planned |
 | `subslice` | Small slices that keep a large array in memory | Idea to evaluate |
