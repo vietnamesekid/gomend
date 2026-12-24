@@ -17,6 +17,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/vietnamesekid/gomend/passes/atomicmix"
+	"github.com/vietnamesekid/gomend/passes/badignore"
 	"github.com/vietnamesekid/gomend/passes/chanleak"
 	"github.com/vietnamesekid/gomend/passes/subslice"
 )
@@ -25,6 +26,7 @@ import (
 // Each call returns a new slice, which the caller may modify.
 func All() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
+		badignore.Analyzer,
 		chanleak.Analyzer,
 	}
 }

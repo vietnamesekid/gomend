@@ -3,7 +3,7 @@
 gomend finds bugs in Go programs that the compiler and `go vet` do not report, and fixes them when the fix is known to be safe.
 
 > [!WARNING]
-> gomend is at an early stage. The command runs, but its first analyzer, `chanleak`, does not report anything yet. There is no release.
+> gomend is at an early stage. It does not find bugs yet: `chanleak`, its first analyzer for them, does not report anything. The only analyzer that works is `badignore`, which checks the comments that [ignore a problem](#ignoring-a-problem). There is no release.
 
 ## The problem
 
@@ -46,6 +46,7 @@ gomend aims to find problems like this one and make such changes for you.
 | Analyzer | Finds | Status |
 |---|---|---|
 | `chanleak` | Goroutines that may block forever sending on a channel | In development |
+| `badignore` | `gomend:ignore` comments that have no effect | Working |
 | `atomicmix` | Variables accessed both through `sync/atomic` and directly | Planned |
 | `subslice` | Small slices that keep a large array in memory | Idea to evaluate |
 
@@ -84,6 +85,19 @@ go fix -fixtool=$(which gomend) -diff ./...
 ```
 
 Both forms run the gomend analyzers instead of the standard ones, so keep running plain `go vet` as well.
+
+## Ignoring a problem
+
+If gomend reports a problem that you do not want to fix, put a comment on the line above it. Name the analyzer and give a reason:
+
+```go
+//gomend:ignore chanleak the process exits right after this call
+ch := make(chan int)
+```
+
+The comment applies to the next line only. You can also put it at the end of a line of code, and then it applies to that line only.
+
+Do not put a space after `//`. The reason is required: without it, the comment has no effect, and `badignore` reports it.
 
 ## Contributing
 
