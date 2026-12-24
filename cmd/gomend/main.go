@@ -98,8 +98,7 @@ func runGo(subcommand, toolFlag string, args []string) int {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	err = cmd.Run()
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		// The status is negative if a signal ended the command.
 		return max(exit.ExitCode(), 1)
 	}
