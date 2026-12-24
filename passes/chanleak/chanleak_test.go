@@ -6,7 +6,9 @@ package chanleak
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
+	"go/token"
 	"slices"
 	"strings"
 	"testing"
@@ -111,14 +113,99 @@ func TestNoGraph(t *testing.T) {
 	analysistest.Run(t, dir, candidates, "k8s.io/klog")
 }
 
-// TestAnalyzer checks that the analyzer itself reports nothing yet.
 func TestAnalyzer(t *testing.T) {
-	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
-		"p/p.go": "package p\n\nfunc f() {\n\tch := make(chan int)\n\tgo func() { ch <- 1 }()\n}\n",
-	})
+	analysistest.Run(t, analysistest.TestData(), Analyzer, "basic", "basic/command")
+}
+
+// TestDiagnostic checks the parts of a diagnostic that depend on positions.
+func TestDiagnostic(t *testing.T) {
+	const src = `package p
+
+func cond() bool
+
+func returns() int {
+	ch := make(chan int) // want "function can return at line 11 without"
+	go func() {
+		ch <- 1
+	}()
+	if cond() {
+		return 1
+	}
+	if cond() {
+		return 2
+	}
+	return <-ch
+}
+
+func ends() {
+	ch := make(chan int) // want "function can return at line 25 without"
+	go func() { ch <- 1 }()
+	if cond() {
+		<-ch
+	}
+}
+
+func firstInSource() int {
+	ch := make(chan int) // want "function can return at line 34 without"
+	go func() { ch <- 1 }()
+	if cond() {
+		goto last
+	}
+first:
+	return 1
+last:
+	if cond() {
+		goto first
+	}
+	return 2
+}
+
+func replaced() {
+	for {
+		ch := make(chan int) // want "replaced"
+		go func() { ch <- 1 }()
+	}
+}
+`
+	dir, cleanup, err := analysistest.WriteFiles(map[string]string{"p/p.go": src})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	analysistest.Run(t, dir, Analyzer, "p")
+
+	var got []string
+	for _, r := range analysistest.Run(t, dir, Analyzer, "p") {
+		text := func(pos, end token.Pos) string {
+			p := r.Pass.Fset.Position(pos)
+			if !end.IsValid() {
+				return fmt.Sprintf("%d:%d", p.Line, p.Column)
+			}
+			return fmt.Sprintf("%d:%d %s", p.Line, p.Column, src[p.Offset:r.Pass.Fset.Position(end).Offset])
+		}
+		for _, d := range r.Diagnostics {
+			if d.Category != "report" || len(d.SuggestedFixes) > 0 {
+				t.Errorf("%s: category %q and %d fixes, want report and none", text(d.Pos, d.End), d.Category, len(d.SuggestedFixes))
+			}
+			got = append(got, text(d.Pos, d.End))
+			for _, rel := range d.Related {
+				got = append(got, "\t"+text(rel.Pos, rel.End)+": "+rel.Message)
+			}
+		}
+	}
+	want := []string{
+		"6:8 make(chan int)",
+		"\t8:3 ch <- 1: the goroutine blocks here",
+		"\t11:3: the function returns here",
+		"20:8 make(chan int)",
+		"\t21:14 ch <- 1: the goroutine blocks here",
+		"\t25:1: the function returns here",
+		"28:8 make(chan int)",
+		"\t29:14 ch <- 1: the goroutine blocks here",
+		"\t34:2: the function returns here",
+		"44:9 make(chan int)",
+		"\t45:15 ch <- 1: the goroutine blocks here",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }

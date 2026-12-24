@@ -3,7 +3,7 @@
 gomend finds bugs in Go programs that the compiler and `go vet` do not report, and fixes them when the fix is known to be safe.
 
 > [!WARNING]
-> gomend is at an early stage. It does not find bugs yet: `chanleak`, its first analyzer for them, does not report anything. The only analyzer that works is `badignore`, which checks the comments that [ignore a problem](#ignoring-a-problem). There is no release.
+> gomend is at an early stage, and there is no release. `chanleak`, its first analyzer for bugs, finds only the simplest form of the problem below: one goroutine that sends one value. It can still report correct code, for example when [two conditions always agree](passes/chanleak/doc.go). It does not suggest or apply any fixes yet.
 
 ## The problem
 
@@ -33,7 +33,7 @@ The fix is one small change, which gives the channel room for the value:
 ch := make(chan string, 1)
 ```
 
-gomend aims to find problems like this one and make such changes for you.
+gomend reports this function. It does not make the change for you yet, but that is the aim.
 
 ## Principles
 
@@ -45,7 +45,7 @@ gomend aims to find problems like this one and make such changes for you.
 
 | Analyzer | Finds | Status |
 |---|---|---|
-| `chanleak` | Goroutines that may block forever sending on a channel | In development |
+| `chanleak` | Goroutines that may block forever sending on a channel | In development: reports the simplest form |
 | `badignore` | `gomend:ignore` comments that have no effect | Working |
 | `atomicmix` | Variables accessed both through `sync/atomic` and directly | Planned |
 | `subslice` | Small slices that keep a large array in memory | Idea to evaluate |
@@ -68,10 +68,10 @@ Then, in the module you want to check:
 # Print the problems found
 gomend ./...
 
-# Preview the safe fixes
+# Preview the safe fixes (there are none yet)
 gomend fix -diff ./...
 
-# Apply the safe fixes
+# Apply the safe fixes (there are none yet)
 gomend fix ./...
 ```
 
