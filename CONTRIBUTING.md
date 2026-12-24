@@ -58,7 +58,7 @@ Every exported name has a doc comment that starts with that name. Comments expla
 
 1. Create `passes/<name>`. The name is one lowercase word of at most 12 letters, and is the same for the directory, the package and the analyzer.
 2. In `doc.go`, write a section headed `# Analyzer <name>` that explains the problem and shows code with the bug and code without it.
-3. In `<name>.go`, declare the `Analyzer` variable, and set its `Name`, `Doc`, `URL` and `Run` fields.
+3. In `<name>.go`, declare the `Analyzer` variable, and set its `Name`, `Doc`, `URL` and `Run` fields. Report problems only through `internal/report`, whose documentation explains when a fix may be attached.
 4. Add tests with [`analysistest`](https://pkg.go.dev/golang.org/x/tools/go/analysis/analysistest), and put the example code in `passes/<name>/testdata`. Cover code that must be reported and similar code that must not.
 5. Add it to `Experimental` in `registry.go`. It moves to `All` when it has proved reliable on real code.
 
