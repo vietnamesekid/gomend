@@ -4,7 +4,11 @@
 
 package chanleak
 
-import "golang.org/x/tools/go/analysis"
+import (
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/ctrlflow"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+)
 
 const doc = `report goroutines that may block forever sending on a channel
 
@@ -17,12 +21,14 @@ This analyzer is under development and does not report any diagnostics yet.`
 // Analyzer reports goroutines that may block forever sending on a channel.
 // See the package documentation for details.
 var Analyzer = &analysis.Analyzer{
-	Name: "chanleak",
-	Doc:  doc,
-	URL:  "https://pkg.go.dev/github.com/vietnamesekid/gomend/passes/chanleak",
-	Run:  run,
+	Name:     "chanleak",
+	Doc:      doc,
+	URL:      "https://pkg.go.dev/github.com/vietnamesekid/gomend/passes/chanleak",
+	Requires: []*analysis.Analyzer{inspect.Analyzer, ctrlflow.Analyzer},
+	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	collect(pass) // nothing is reported about the candidates yet
 	return nil, nil
 }
