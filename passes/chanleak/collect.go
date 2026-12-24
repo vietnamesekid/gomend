@@ -27,7 +27,7 @@ import (
 //
 // The function that creates the channel is its owner. A sender is a function
 // literal that a go statement in the owner starts, and that sends on the
-// channel. A candidate meets all of these conditions:
+// channel or closes it. A candidate meets all of these conditions:
 //
 //   - It is a local variable defined by "ch := make(chan T)" or
 //     "var ch = make(chan T)". The size may also be the literal 0. Another
@@ -35,8 +35,8 @@ import (
 //     chosen on purpose. The type must be known, which excludes type
 //     parameters, and must allow receiving. A declaration with a type, as in
 //     "var ch chan<- int = make(chan int)", is given up for simplicity.
-//   - It has a sender. Goroutines that are started in another way, such as by
-//     a call to sync.WaitGroup.Go, are not understood.
+//   - A sender sends on it. Goroutines that are started in another way, such as
+//     by a call to sync.WaitGroup.Go, are not understood.
 //   - The owner is not the main function of a program. When that returns, the
 //     program ends, and all goroutines with it.
 //   - Every use of the variable is one of the following. Any other use may
@@ -97,8 +97,8 @@ type candidate struct {
 	senders    []*sender     // in source order; at least one
 }
 
-// A sender is a goroutine that sends on candidates. Channels that have a sender
-// in common point to the same one.
+// A sender is a goroutine that sends on candidates or closes them. Channels that
+// have a sender in common point to the same one.
 type sender struct {
 	stmt     *ast.GoStmt  // statement in the owner that starts the goroutine
 	lit      *ast.FuncLit // function that the goroutine runs
@@ -210,7 +210,7 @@ func (c *collector) candidate(ch *types.Var, call inspector.Cursor) *candidate {
 		owner: owner.Node(),
 		graph: c.graph(owner.Node()),
 	}
-	var closers []ast.Node // functions that close ch
+	var closers []inspector.Cursor // functions that close ch
 	for id := range owner.Preorder((*ast.Ident)(nil)) {
 		if c.info.Uses[id.Node().(*ast.Ident)] != ch {
 			continue
@@ -231,7 +231,7 @@ func (c *collector) candidate(ch *types.Var, call inspector.Cursor) *candidate {
 				return nil
 			}
 		case useClose:
-			closers = append(closers, in.Node())
+			closers = append(closers, in)
 		case useLength:
 			cand.lengthUsed = true
 		default:
@@ -241,9 +241,13 @@ func (c *collector) candidate(ch *types.Var, call inspector.Cursor) *candidate {
 	if len(cand.senders) == 0 {
 		return nil
 	}
-	for _, f := range closers {
-		if !slices.ContainsFunc(cand.senders, func(s *sender) bool { return s.lit == f }) {
+	for _, fn := range closers {
+		s := c.goroutine(fn, cand.owner)
+		if s == nil {
 			return nil
+		}
+		if !slices.Contains(cand.senders, s) {
+			cand.senders = append(cand.senders, s)
 		}
 	}
 	return cand
@@ -290,8 +294,28 @@ func (c *collector) useOf(expr inspector.Cursor) use {
 // not started by a go statement in owner, or is not understood. It checks only
 // this send, so it must be called for each one.
 func (c *collector) sender(send inspector.Cursor, owner ast.Node) *sender {
-	// Find the go statement.
 	fn, _ := enclosingFunc(send)
+	s := c.goroutine(fn, owner)
+	if s == nil {
+		return nil
+	}
+	// Check that the send happens at most once, and has no alternative.
+	block := findBlock(s.graph, send.Node())
+	if block == nil || s.graph.OnCycle(block, nil) {
+		return nil
+	}
+	if send.ParentEdgeKind() == edge.CommClause_Comm {
+		cases := send.Parent().Parent().Node().(*ast.BlockStmt)
+		if len(cases.List) > 1 {
+			return nil
+		}
+	}
+	return s
+}
+
+// goroutine returns the goroutine that runs the function fn, or nil if it is not
+// started by a go statement in owner, or is not understood.
+func (c *collector) goroutine(fn inspector.Cursor, owner ast.Node) *sender {
 	lit, ok := fn.Node().(*ast.FuncLit)
 	if !ok {
 		return nil
@@ -304,24 +328,10 @@ func (c *collector) sender(send inspector.Cursor, owner ast.Node) *sender {
 	if findBlock(c.graph(owner), stmt) == nil {
 		return nil // unreachable, or in a function nested in owner
 	}
-
-	// Check that the send happens at most once, and has no alternative.
-	graph := c.graph(lit)
-	block := findBlock(graph, send.Node())
-	if block == nil || graph.OnCycle(block, nil) {
-		return nil
-	}
-	if send.ParentEdgeKind() == edge.CommClause_Comm {
-		cases := send.Parent().Parent().Node().(*ast.BlockStmt)
-		if len(cases.List) > 1 {
-			return nil
-		}
-	}
-
 	s, ok := c.senders[stmt]
 	if !ok {
 		if channels, ok := c.channels(fn); ok {
-			s = &sender{stmt: stmt, lit: lit, graph: graph, channels: channels}
+			s = &sender{stmt: stmt, lit: lit, graph: c.graph(lit), channels: channels}
 		}
 		c.senders[stmt] = s
 	}
