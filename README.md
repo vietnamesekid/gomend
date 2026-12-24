@@ -3,7 +3,7 @@
 gomend finds bugs in Go programs that the compiler and `go vet` do not report, and fixes them when the fix is known to be safe.
 
 > [!WARNING]
-> gomend is at an early stage. The command runs, but its first analyzer, `chanleak`, does not report anything yet. There is no release.
+> gomend is at an early stage, and there is no release. `chanleak`, its first analyzer for bugs, is not complete: it does not yet understand goroutines that are started in a loop and share a channel, or that send in a loop. It can still report correct code [in some cases](passes/chanleak/doc.go). It does not suggest or apply any fixes yet.
 
 ## The problem
 
@@ -33,7 +33,7 @@ The fix is one small change, which gives the channel room for the value:
 ch := make(chan string, 1)
 ```
 
-gomend aims to find problems like this one and make such changes for you.
+gomend reports this function. It does not make the change for you yet, but that is the aim.
 
 ## Principles
 
@@ -45,7 +45,8 @@ gomend aims to find problems like this one and make such changes for you.
 
 | Analyzer | Finds | Status |
 |---|---|---|
-| `chanleak` | Goroutines that may block forever sending on a channel | In development |
+| `chanleak` | Goroutines that may block forever sending on a channel | In development: does not analyze goroutines that send in a loop, or that a loop starts for the same channel |
+| `badignore` | `gomend:ignore` comments that have no effect | Working |
 | `atomicmix` | Variables accessed both through `sync/atomic` and directly | Planned |
 | `subslice` | Small slices that keep a large array in memory | Idea to evaluate |
 
@@ -67,10 +68,10 @@ Then, in the module you want to check:
 # Print the problems found
 gomend ./...
 
-# Preview the safe fixes
+# Preview the safe fixes (there are none yet)
 gomend fix -diff ./...
 
-# Apply the safe fixes
+# Apply the safe fixes (there are none yet)
 gomend fix ./...
 ```
 
@@ -84,6 +85,19 @@ go fix -fixtool=$(which gomend) -diff ./...
 ```
 
 Both forms run the gomend analyzers instead of the standard ones, so keep running plain `go vet` as well.
+
+## Ignoring a problem
+
+If gomend reports a problem that you do not want to fix, put a comment on the line above it. Name the analyzer and give a reason:
+
+```go
+//gomend:ignore chanleak the process exits right after this call
+ch := make(chan int)
+```
+
+The comment applies to the next line only. You can also put it at the end of a line of code, and then it applies to that line only.
+
+Do not put a space after `//`. The reason is required: without it, the comment has no effect, and `badignore` reports it.
 
 ## Contributing
 

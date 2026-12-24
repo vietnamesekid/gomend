@@ -16,13 +16,17 @@ package gomend
 import (
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/vietnamesekid/gomend/passes/atomicmix"
+	"github.com/vietnamesekid/gomend/passes/badignore"
 	"github.com/vietnamesekid/gomend/passes/chanleak"
+	"github.com/vietnamesekid/gomend/passes/subslice"
 )
 
 // All returns the analyzers that the gomend command runs.
 // Each call returns a new slice, which the caller may modify.
 func All() []*analysis.Analyzer {
 	return []*analysis.Analyzer{
+		badignore.Analyzer,
 		chanleak.Analyzer,
 	}
 }
@@ -31,5 +35,8 @@ func All() []*analysis.Analyzer {
 // too many false positives for general use. The gomend command does not run
 // them. Each call returns a new slice, which the caller may modify.
 func Experimental() []*analysis.Analyzer {
-	return nil
+	return []*analysis.Analyzer{
+		atomicmix.Analyzer,
+		subslice.Analyzer,
+	}
 }
