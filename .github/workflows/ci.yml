@@ -65,4 +65,4 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
       - name: Test the gomend command
-        run: go test -v ./cmd/gomend
+        run: go test ./cmd/gomend
