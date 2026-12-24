@@ -99,13 +99,25 @@
 //     itself, such as a buffered one.
 //   - A goroutine that is not started by a go statement with a function literal,
 //     as in wg.Go(func() { ... }).
+//   - A goroutine that tests a captured variable that it assigns itself, or that
+//     the function assigns after the go statement. It is not clear which value
+//     the goroutine sees.
 //   - Large functions: a goroutine with more than 16 different sequences of
 //     sends and closes, or more than 8 sends in one of them, and channels for
 //     which more than 64 combinations of these sequences, or more than 10,000
-//     states of the function, would have to be checked.
+//     states of the function, would have to be checked. Many conditions that
+//     depend on each other add to the states.
 //
 // Some problems are missed:
 //
+//   - Two equal conditions are taken to agree, even if they contain a call, a
+//     field or something else that can change in between. For example, a function
+//     that tests ctx.Err() != nil before it starts the goroutine, and returns if
+//     ctx.Err() != nil after that, is not reported. A condition in a loop can
+//     have another result each time.
+//   - A goroutine that is started in each iteration of a loop, with a new channel,
+//     is taken to do the same with the channel each time. If an earlier condition
+//     rules that out, a leak in a later iteration is not seen.
 //   - A path that ends with a call that never returns is not reported. That is
 //     right for os.Exit, but runtime.Goexit, and so the Fatal method of a test,
 //     ends only the calling goroutine.
@@ -119,8 +131,8 @@
 //
 // # Known false reports
 //
-// The analyzer does not see that two conditions always agree. It reports this
-// function, although it is correct:
+// If two conditions agree, or exclude each other, the analyzer does not follow
+// the paths on which they do not. So this function is not reported:
 //
 //	func correct(ok bool) int {
 //		ch := make(chan int)
@@ -133,31 +145,30 @@
 //		return 0
 //	}
 //
-// The same holds for conditions in the goroutine, as in
+// The same holds for conditions in the goroutine, for a variable that the
+// goroutine sends and tests, and for a flag that is set to a constant, as in
+// "started := false" and "started = true". But the analyzer does not see that
+// conditions depend on each other in these cases, and may report correct code:
 //
-//	if err != nil {
-//		errc <- err
-//	}
-//	if err == nil {
-//		res <- v
-//	}
+//   - A variable gets a copy, or a value that is computed from others, as in
+//     "failed := err != nil". The same holds for a known value, as in
+//     "ok := false", if another function can change the variable.
+//   - The goroutine tests a parameter that has the value of a variable.
+//   - The goroutine sends something else than nil or a variable of its own that
+//     it tests: another constant, a captured variable, or a struct with a field
+//     that both sides test.
+//   - The received value is not assigned to a variable, as in
+//     "if <-errc != nil", or it is the variable of a range loop, or the zero
+//     value of a closed channel.
+//   - The value was received from a channel that has no goroutine in common with
+//     the reported one, directly or through other channels. The analyzer looks
+//     at such channels separately, and takes the value to be unknown.
+//   - The conditions are the cases of type switches.
+//   - The conditions need arithmetic, as in "n > 3" and "n > 2".
+//   - The conditions have the same parts, but are written in another way, as in
+//     "a && b" and "b && a". From "a && b" the analyzer learns about a and b
+//     only if it is true, and from "a || b" only if it is false.
 //
-// and for a received value that tells what the goroutine does next. Here, res is
-// reported because the function can return after the receive from errc:
-//
-//	go func() {
-//		v, err := work()
-//		errc <- err
-//		if err == nil {
-//			res <- v
-//		}
-//	}()
-//	if err := <-errc; err != nil {
-//		return 0, err
-//	}
-//	return <-res, nil
-//
-// The analyzer also does not see that a case of a switch statement is never
-// chosen because it is constant, as in "case debug:", or that a function never
-// gets past a receive from an unrelated channel on which nothing is sent.
+// It also does not see that a function never gets past a receive from such a
+// separate channel, because nothing more is sent on it.
 package chanleak

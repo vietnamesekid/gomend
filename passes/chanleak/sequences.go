@@ -5,8 +5,10 @@
 package chanleak
 
 import (
+	"fmt"
 	"go/ast"
 	"go/types"
+	"slices"
 
 	"golang.org/x/tools/go/types/typeutil"
 
@@ -52,10 +54,12 @@ import (
 //   - A send on a closed channel panics, and so does a second close. Nothing
 //     follows that step. This also makes the number of steps finite if a close
 //     is in a loop; collect allows no send there.
-//   - A condition that is constant has one result, as in the owner.
+//   - A condition that is constant, or that follows from the facts, has one
+//     result, as in the owner.
 //
 // Paths that do the same with the channels have the same sequence, even if they
-// use different send statements.
+// use different send statements. But if different facts that matter to the owner
+// hold for them, the sequences are different; see facts.go.
 
 // A sender with more sequences, or more sends in one sequence, is not analyzed.
 const (
@@ -72,7 +76,16 @@ type step struct {
 	send *ast.SendStmt // first in the source that can be this step; nil for a close
 	prev *step         // nil for the root
 	next []*step
-	ends bool // whether a sender can return after this step
+
+	value   string  // subject of the facts about the value that is sent
+	reached []facts // that hold on the paths that come to this step
+	ends    []facts // that hold on the paths that return after it
+}
+
+// A sequence is what one possible run of a sender does with the channels.
+type sequence struct {
+	steps []*step
+	facts facts
 }
 
 // then returns the step that follows s with a send on ch, or with a close of ch
@@ -86,7 +99,8 @@ func (s *step) then(ch *types.Var, send *ast.SendStmt) *step {
 			return n
 		}
 	}
-	n := &step{ch: ch, send: send, prev: s}
+	// In a sequence, each step has another text.
+	n := &step{ch: ch, send: send, prev: s, value: s.value + "+"}
 	s.next = append(s.next, n)
 	return n
 }
@@ -107,20 +121,24 @@ func (s *step) panics() bool {
 	return s.prev != nil && s.prev.closes(s.ch) > 0
 }
 
-// sequence returns the steps up to s, without the root.
-func (s *step) sequence() []*step {
+// path returns the steps up to s, without the root.
+func (s *step) path() []*step {
 	if s.prev == nil {
 		return nil
 	}
-	return append(s.prev.sequence(), s)
+	return append(s.prev.path(), s)
 }
 
 // all returns the complete sequences that start with s: those after which the
 // sender can return, and those that nothing follows.
-func (s *step) all() [][]*step {
-	var list [][]*step
-	if s.ends || len(s.next) == 0 {
-		list = append(list, s.sequence())
+func (s *step) all() []sequence {
+	runs := s.ends
+	if len(s.next) == 0 {
+		runs = s.reached
+	}
+	var list []sequence
+	for _, f := range runs {
+		list = append(list, sequence{s.path(), f})
 	}
 	for _, n := range s.next {
 		list = append(list, n.all()...)
@@ -131,14 +149,16 @@ func (s *step) all() [][]*step {
 // sequences returns the distinct sequences of s. The result is nil if s exceeds
 // one of the limits, and otherwise has at least one sequence, which may be
 // empty.
-func sequences(info *types.Info, s *sender) [][]*step {
+func sequences(info *types.Info, s *sender, t *tracker) []sequence {
 	w := &senderWalker{
 		info:     info,
-		start:    new(step),
-		deferred: new(step),
+		sender:   s,
+		tracker:  t,
+		start:    &step{value: fmt.Sprint("value ", s.lit.Pos()), reached: []facts{nil}},
+		deferred: &step{reached: []facts{nil}},
 		seen:     make(map[senderState]bool),
 	}
-	w.walk(senderState{s.graph.Blocks[0], w.start, w.deferred})
+	w.walk(senderState{block: s.graph.Blocks[0], last: w.start, deferred: w.deferred}, nil)
 	if w.exceeded {
 		return nil
 	}
@@ -148,7 +168,7 @@ func sequences(info *types.Info, s *sender) [][]*step {
 	}
 	for _, seq := range list {
 		sends := 0
-		for _, st := range seq {
+		for _, st := range seq.steps {
 			if st.send != nil {
 				sends++
 			}
@@ -165,23 +185,41 @@ func sequences(info *types.Info, s *sender) [][]*step {
 type senderState struct {
 	block    *flow.Block
 	last     *step // last step
-	deferred *step // last deferred close; its sequence has all of them
+	deferred *step // last deferred close; its path has all of them
+	facts    string
 }
 
 // A senderWalker follows the paths through a sender.
 type senderWalker struct {
 	info            *types.Info
+	sender          *sender
+	tracker         *tracker
 	start, deferred *step // roots of the steps and of the deferred closes
 	seen            map[senderState]bool
-	exceeded        bool // whether there are too many sequences to go on
+	exceeded        bool // whether there are too many sequences or states to go on
 }
 
-// walk follows all paths from s.
-func (w *senderWalker) walk(s senderState) {
+// add adds the part of f that matters outside the sender to a list.
+func (w *senderWalker) add(list []facts, f facts) []facts {
+	f = w.tracker.outside(w.sender, f)
+	if slices.ContainsFunc(list, func(g facts) bool { return g.key() == f.key() }) {
+		return list
+	}
+	return append(list, f)
+}
+
+// walk follows all paths from s, if f holds there.
+func (w *senderWalker) walk(s senderState, f facts) {
+	f = w.tracker.enter(s.block, f)
+	s.facts = f.key()
 	if w.seen[s] || w.exceeded {
 		return
 	}
 	w.seen[s] = true
+	if len(w.seen) > maxStates {
+		w.exceeded = true
+		return
+	}
 
 	nodes := s.block.Nodes
 	if s.block.Comm != nil {
@@ -192,16 +230,21 @@ func (w *senderWalker) walk(s senderState) {
 		switch n := n.(type) {
 		case *ast.SendStmt:
 			last = last.then(variable(w.info, n.Chan), n)
+			f = w.tracker.sends(n, last, f)
+			last.reached = w.add(last.reached, f)
 		case *ast.ExprStmt:
 			if ch := w.closed(n.X); ch != nil {
 				last = last.then(ch, nil)
+				last.reached = w.add(last.reached, f)
 			}
 		case *ast.DeferStmt:
 			// Two closes are enough to show that the second one panics.
 			if ch := w.closed(n.Call); ch != nil && deferred.closes(ch) < 2 {
 				deferred = deferred.then(ch, nil)
+				deferred.reached = []facts{nil}
 			}
 		}
+		f = w.tracker.after(n, f)
 		if last.panics() {
 			return
 		}
@@ -218,11 +261,12 @@ func (w *senderWalker) walk(s senderState) {
 	if s.block.Return() != nil {
 		for ; deferred.prev != nil; deferred = deferred.prev {
 			last = last.then(deferred.ch, nil)
+			last.reached = w.add(last.reached, f)
 		}
-		last.ends = true
+		last.ends = w.add(last.ends, f)
 	}
-	for _, succ := range successors(w.info, s.block) {
-		w.walk(senderState{succ, last, deferred})
+	for _, next := range w.tracker.branches(w.info, s.block, f) {
+		w.walk(senderState{block: next.block, last: last, deferred: deferred}, next.facts)
 	}
 }
 

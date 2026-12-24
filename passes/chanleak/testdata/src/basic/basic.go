@@ -25,6 +25,7 @@ var errFailed = errors.New("failed")
 
 func work() (int, error) { return 0, nil }
 func cond() bool         { return true }
+func maybe() bool        { return true }
 func use(...any)         {}
 func value(v int) int    { return v }
 
@@ -1040,11 +1041,19 @@ func badReceiveIfNestedUnknown(n int) int {
 	return 0
 }
 
-// The operands of other operators are not looked at.
+func okReturnIfComparison(n int) int {
+	ch := make(chan int)
+	go func() { ch <- 1 }()
+	if (disabled && n > 3) == true {
+		return 0
+	}
+	return <-ch
+}
+
 func badReturnIfComparison(n int) int {
 	ch := make(chan int) // want "sending to ch: function can return"
 	go func() { ch <- 1 }()
-	if (disabled && n > 3) == true {
+	if (enabled && n > 3) == true {
 		return 0
 	}
 	return <-ch
@@ -1284,7 +1293,7 @@ func badEndlessLoopReturn() {
 		if cond() {
 			continue
 		}
-		if cond() {
+		if maybe() {
 			return
 		}
 		<-ch
@@ -1486,7 +1495,7 @@ func badStartWithCloseInBranch() {
 			ch <- 1
 		}()
 	}
-	if cond() {
+	if maybe() {
 		<-ch
 	}
 }

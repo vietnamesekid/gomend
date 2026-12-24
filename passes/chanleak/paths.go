@@ -10,7 +10,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"maps"
 	"slices"
 
 	"golang.org/x/tools/go/cfg"
@@ -108,9 +107,13 @@ import (
 // after it has counted the values, so the same rule applies.
 //
 // Conditions. Some paths through the graph are impossible because a condition is
-// constant, as in "for true", "if debug" or "if debug && n > 3". They are not
-// followed. Otherwise, both results of a condition are taken to be possible,
-// even if an earlier condition rules one out.
+// constant, as in "for true", "if debug" or "if debug && n > 3", or because it
+// contradicts an earlier condition of the path. They are not followed.
+// See facts.go.
+//
+// A component is first judged as if only constants had a known value. Most
+// components have no leak then, and need no more work. Otherwise, it is judged
+// again with facts, which can only take away leaks.
 //
 // In "a && <-ch" and "a || <-ch", the receive is taken to happen, unless a has a
 // constant value that decides the result. If a leak exists only when it does not
@@ -152,11 +155,25 @@ func (l *leak) before(other *leak) bool {
 func findLeaks(info *types.Info, list []*candidate) map[*types.Var]*leak {
 	leaks := make(map[*types.Var]*leak)
 	for _, c := range components(list) {
-		if w := newOwnerWalker(info, c); w != nil {
-			maps.Copy(leaks, w.run())
+		all := findLeaksOf(info, c, false)
+		if len(all) == 0 {
+			continue
+		}
+		for ch, l := range findLeaksOf(info, c, true) {
+			if all[ch] != nil {
+				leaks[ch] = l
+			}
 		}
 	}
 	return leaks
+}
+
+// findLeaksOf returns the leaks of a component, or nil if it cannot be judged.
+func findLeaksOf(info *types.Info, component []*candidate, compare bool) map[*types.Var]*leak {
+	if w := newOwnerWalker(info, component, compare); w != nil {
+		return w.run()
+	}
+	return nil
 }
 
 // components divides the candidates into groups that have no sender in common.
@@ -183,6 +200,7 @@ func components(list []*candidate) [][]*candidate {
 // An event is something that the owner does with the channels of a component.
 type event struct {
 	kind     eventKind
+	assign   ast.Node   // another statement, or the one that assigns what is received; may be nil
 	ch       *types.Var // channel that is received from, made or polled
 	sender   int        // index of the sender that starts
 	repeated bool       // whether the receive can be repeated for the same channel
@@ -195,6 +213,7 @@ const (
 	makeEvent
 	startEvent
 	defaultEvent // the default case is chosen instead of a receive from ch
+	otherEvent   // another statement, which may assign to variables
 )
 
 // A progress tells how far a sender is.
@@ -211,11 +230,12 @@ type ownerWalker struct {
 	makes     map[*types.Var]*flow.Block // the channels, and the blocks that make them
 	closes    map[*types.Var]bool        // channels that a sender may close
 	senders   []*sender
-	sequences [][][]*step // of each sender
+	sequences [][]sequence // of each sender
+	tracker   *tracker     // nil if conditions are not compared
 	events    map[*flow.Block][]event
 
 	// What follows changes during the walk.
-	chosen [][]*step // sequence of each sender
+	chosen []sequence // sequence of each sender
 	seen   map[ownerState]bool
 	states int  // number of states seen, for all choices
 	gaveUp bool // whether the component cannot be judged
@@ -228,6 +248,7 @@ type ownerState struct {
 	block   *flow.Block
 	event   int    // index of the next event in the block
 	senders string // progress of each sender
+	facts   string
 }
 
 // newOwnerWalker prepares the analysis of a component. The result is nil if the
@@ -236,7 +257,11 @@ type ownerState struct {
 //   - One of its senders can start repeatedly for the same channel, so the
 //     number of sends is unknown.
 //   - It exceeds one of the limits.
-func newOwnerWalker(info *types.Info, component []*candidate) *ownerWalker {
+//   - A sender tests a variable that is assigned while it runs.
+//
+// If compare is set, paths with conditions that contradict each other are not
+// followed.
+func newOwnerWalker(info *types.Info, component []*candidate, compare bool) *ownerWalker {
 	w := &ownerWalker{
 		info:   info,
 		graph:  component[0].graph,
@@ -254,6 +279,14 @@ func newOwnerWalker(info *types.Info, component []*candidate) *ownerWalker {
 		}
 	}
 
+	if compare {
+		t, ok := newTracker(info, component[0].owner, w.graph, w.senders)
+		if !ok {
+			return nil
+		}
+		w.tracker = t
+	}
+
 	combinations := 1
 	for _, s := range w.senders {
 		for _, ch := range s.channels {
@@ -261,13 +294,13 @@ func newOwnerWalker(info *types.Info, component []*candidate) *ownerWalker {
 				return nil
 			}
 		}
-		list := sequences(info, s)
+		list := sequences(info, s, w.tracker)
 		combinations *= len(list)
 		if len(list) == 0 || combinations > maxCombinations {
 			return nil
 		}
 		for _, seq := range list {
-			for _, st := range seq {
+			for _, st := range seq.steps {
 				if st.send == nil {
 					w.closes[st.ch] = true
 				}
@@ -300,6 +333,12 @@ func (w *ownerWalker) findEvents(component []*candidate) {
 				list = append(list, event{kind: startEvent, sender: i})
 			} else if ch := w.receives(n); ch != nil {
 				list = append(list, event{kind: receiveEvent, ch: ch, repeated: w.repeated(b, ch)})
+			} else {
+				if last := len(list) - 1; w.receives(received(n)) != nil {
+					list[last].assign = n
+				} else {
+					list = append(list, event{kind: otherEvent, assign: n})
+				}
 			}
 		}
 		if b.Kind == cfg.KindSelectAfterCase {
@@ -307,7 +346,10 @@ func (w *ownerWalker) findEvents(component []*candidate) {
 				list = append(list, event{kind: defaultEvent, ch: ch})
 			}
 		}
-		add(received(b.Comm))
+		if b.Comm != nil {
+			add(received(b.Comm))
+			add(b.Comm)
+		}
 		for _, n := range b.Nodes {
 			evaluated(w.info, n, add)
 		}
@@ -368,8 +410,8 @@ func (w *ownerWalker) repeated(b *flow.Block, ch *types.Var) bool {
 // run follows the paths for each choice of one sequence for each sender. It
 // returns the leaks, or nil if the component cannot be judged.
 func (w *ownerWalker) run() map[*types.Var]*leak {
-	var choose func(rest [][][]*step)
-	choose = func(rest [][][]*step) {
+	var choose func(rest [][]sequence)
+	choose = func(rest [][]sequence) {
 		if len(rest) > 0 {
 			for _, seq := range rest[0] {
 				w.chosen = append(w.chosen, seq)
@@ -379,7 +421,7 @@ func (w *ownerWalker) run() map[*types.Var]*leak {
 			return
 		}
 		w.seen = make(map[ownerState]bool)
-		w.walk(w.graph.Blocks[0], 0, make([]progress, len(w.senders)))
+		w.walk(w.graph.Blocks[0], 0, make([]progress, len(w.senders)), nil)
 	}
 	choose(w.sequences)
 	if w.gaveUp {
@@ -390,8 +432,15 @@ func (w *ownerWalker) run() map[*types.Var]*leak {
 
 // walk follows all paths from the event with index i in block b. If i is the
 // number of events, that is the end of the block.
-func (w *ownerWalker) walk(b *flow.Block, i int, senders []progress) {
-	s := ownerState{b, i, fmt.Sprint(senders)}
+func (w *ownerWalker) walk(b *flow.Block, i int, senders []progress, f facts) {
+	if i == 0 {
+		f = w.tracker.enter(b, f)
+	}
+	for i < len(w.events[b]) && w.events[b][i].kind == otherEvent {
+		f = w.tracker.after(w.events[b][i].assign, f)
+		i++
+	}
+	s := ownerState{b, i, fmt.Sprint(senders), f.key()}
 	if w.seen[s] || w.gaveUp {
 		return
 	}
@@ -402,38 +451,42 @@ func (w *ownerWalker) walk(b *flow.Block, i int, senders []progress) {
 	}
 
 	if i == len(w.events[b]) {
-		w.leave(b, senders)
+		w.leave(b, senders, f)
 		return
 	}
 	switch e := w.events[b][i]; e.kind {
 	case receiveEvent:
 		next := w.receive(e.ch, senders)
 		if w.closed(e.ch, senders) {
-			next = append(next, senders)
+			next = append(next, outcome{senders, nil})
 		}
 		if e.repeated && len(next) > 0 {
 			w.gaveUp = true
 		}
-		for _, senders := range next {
-			w.walk(b, i+1, senders)
+		for _, o := range next {
+			w.walk(b, i+1, o.senders, w.tracker.receives(e.assign, o.step, f))
 		}
 	case makeEvent:
-		w.walk(b, i+1, w.replace(e.ch, senders))
+		w.walk(b, i+1, w.replace(e.ch, senders), f)
 	case startEvent:
+		f, ok := f.join(w.chosen[e.sender].facts)
+		if !ok {
+			return // the sender does something else here
+		}
 		senders = slices.Clone(senders)
 		senders[e.sender] = progress{started: true}
 		if w.proceed(e.sender, senders) {
-			w.walk(b, i+1, senders)
+			w.walk(b, i+1, senders, f)
 		}
 	case defaultEvent:
 		if !w.closed(e.ch, senders) {
-			w.walk(b, i+1, senders)
+			w.walk(b, i+1, senders, f)
 		}
 	}
 }
 
 // leave follows the paths that continue after the end of b.
-func (w *ownerWalker) leave(b *flow.Block, senders []progress) {
+func (w *ownerWalker) leave(b *flow.Block, senders []progress, f facts) {
 	if ret := b.Return(); ret != nil {
 		for i := range senders {
 			if st := w.waits(i, senders); st != nil {
@@ -448,24 +501,24 @@ func (w *ownerWalker) leave(b *flow.Block, senders []progress) {
 			if len(next) > 0 && !w.closes[ch] && w.repeated(b, ch) {
 				w.gaveUp = true
 			}
-			for _, senders := range next {
-				w.walk(body, 0, senders)
+			for _, o := range next {
+				w.walk(body, 0, o.senders, f)
 			}
 			if w.closed(ch, senders) {
-				w.walk(done, 0, senders)
+				w.walk(done, 0, senders, f)
 			}
 			return
 		}
 	}
-	for _, succ := range successors(w.info, b) {
-		w.walk(succ, 0, senders)
+	for _, next := range w.tracker.branches(w.info, b, f) {
+		w.walk(next.block, 0, senders, next.facts)
 	}
 }
 
 // waits returns the send that sender i waits for, or nil if it does not wait.
 func (w *ownerWalker) waits(i int, senders []progress) *step {
-	if p := senders[i]; p.started && p.next < len(w.chosen[i]) {
-		return w.chosen[i][p.next]
+	if p := senders[i]; p.started && p.next < len(w.chosen[i].steps) {
+		return w.chosen[i].steps[p.next]
 	}
 	return nil
 }
@@ -474,7 +527,7 @@ func (w *ownerWalker) waits(i int, senders []progress) *step {
 func (w *ownerWalker) closed(ch *types.Var, senders []progress) bool {
 	for i, p := range senders {
 		if !p.old {
-			for _, st := range w.chosen[i][:p.next] {
+			for _, st := range w.chosen[i].steps[:p.next] {
 				if st.ch == ch && st.send == nil {
 					return true
 				}
@@ -484,16 +537,22 @@ func (w *ownerWalker) closed(ch *types.Var, senders []progress) bool {
 	return false
 }
 
-// receive receives a value from ch. It returns the progress of the senders for
-// each sender that can be the one that sends it.
-func (w *ownerWalker) receive(ch *types.Var, senders []progress) [][]progress {
-	var list [][]progress
+// An outcome is a way in which a receive can go on.
+type outcome struct {
+	senders []progress
+	step    *step // the send, or nil if the channel is closed
+}
+
+// receive receives a value from ch. It returns an outcome for each sender that
+// can be the one that sends it.
+func (w *ownerWalker) receive(ch *types.Var, senders []progress) []outcome {
+	var list []outcome
 	for i := range senders {
 		if st := w.waits(i, senders); st != nil && st.ch == ch {
 			next := slices.Clone(senders)
 			next[i].next++
 			if w.proceed(i, next) {
-				list = append(list, next)
+				list = append(list, outcome{next, st})
 			}
 		}
 	}
@@ -503,8 +562,8 @@ func (w *ownerWalker) receive(ch *types.Var, senders []progress) [][]progress {
 // proceed lets sender i run until it waits or finishes. It updates senders. The
 // result is false if a sender is going to panic.
 func (w *ownerWalker) proceed(i int, senders []progress) bool {
-	for ; senders[i].next < len(w.chosen[i]); senders[i].next++ {
-		st := w.chosen[i][senders[i].next]
+	for ; senders[i].next < len(w.chosen[i].steps); senders[i].next++ {
+		st := w.chosen[i].steps[senders[i].next]
 		if st.send != nil {
 			break
 		}
@@ -644,15 +703,22 @@ func evaluate(info *types.Info, x ast.Expr) (value, known bool) {
 	return false, false
 }
 
-// received returns the receive expression of the communication of a select case.
-// The result is nil if the case sends, or if comm is nil. Receives in the
-// operands of the expression do not belong to the case: they happen earlier.
-func received(comm ast.Stmt) ast.Expr {
-	switch comm := comm.(type) {
+// received returns the expression whose result the statement n uses or assigns
+// directly, and nil if n is something else. In the communication of a select
+// case that does not send, this is the receive. Receives in its operands do not
+// belong to the case: they happen earlier.
+func received(n ast.Node) ast.Expr {
+	switch n := n.(type) {
 	case *ast.ExprStmt:
-		return ast.Unparen(comm.X)
+		return ast.Unparen(n.X)
 	case *ast.AssignStmt:
-		return ast.Unparen(comm.Rhs[0])
+		if len(n.Rhs) == 1 {
+			return ast.Unparen(n.Rhs[0])
+		}
+	case *ast.ValueSpec:
+		if len(n.Values) == 1 {
+			return ast.Unparen(n.Values[0])
+		}
 	}
 	return nil
 }

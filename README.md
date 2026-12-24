@@ -3,7 +3,7 @@
 gomend finds bugs in Go programs that the compiler and `go vet` do not report, and fixes them when the fix is known to be safe.
 
 > [!WARNING]
-> gomend is at an early stage, and there is no release. `chanleak`, its first analyzer for bugs, is not complete: it does not yet understand goroutines that are started in a loop and share a channel, or that send in a loop. It can still report correct code, for example when [two conditions always agree](passes/chanleak/doc.go). It does not suggest or apply any fixes yet.
+> gomend is at an early stage, and there is no release. `chanleak`, its first analyzer for bugs, is not complete: it does not yet understand goroutines that are started in a loop and share a channel, or that send in a loop. It can still report correct code [in some cases](passes/chanleak/doc.go). It does not suggest or apply any fixes yet.
 
 ## The problem
 

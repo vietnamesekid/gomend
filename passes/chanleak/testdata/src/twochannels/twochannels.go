@@ -12,6 +12,7 @@ const disabled = false
 
 func work() (int, error) { return 0, nil }
 func cond() bool         { return true }
+func maybe() bool        { return true }
 func use(...any)         {}
 
 // A result or an error. The sender sends one of the two, so one receive is
@@ -336,11 +337,10 @@ func badThreeChannelsOneSelectTimeout(ctx context.Context) {
 	}
 }
 
-// Conditions that always agree. The analyzer does not see that, and is wrong
-// about the next two functions.
+// Conditions that always agree.
 
-func badThoughConditionsExclude() {
-	res := make(chan int) // want "sending to res: function can return"
+func okConditionsExclude() {
+	res := make(chan int)
 	errc := make(chan error)
 	go func() {
 		v, err := work()
@@ -357,13 +357,47 @@ func badThoughConditionsExclude() {
 	}
 }
 
-func badThoughValueTellsWhatFollows() (int, error) {
+func badConditionsDoNotExclude() {
 	res := make(chan int) // want "sending to res: function can return"
+	errc := make(chan error)
+	go func() {
+		v, err := work()
+		if err != nil {
+			errc <- err
+		}
+		if v == 0 {
+			res <- v
+		}
+	}()
+	select {
+	case <-res:
+	case <-errc:
+	}
+}
+
+func okValueTellsWhatFollows() (int, error) {
+	res := make(chan int)
 	errc := make(chan error)
 	go func() {
 		v, err := work()
 		errc <- err
 		if err == nil {
+			res <- v
+		}
+	}()
+	if err := <-errc; err != nil {
+		return 0, err
+	}
+	return <-res, nil
+}
+
+func badValueDoesNotTellWhatFollows() (int, error) {
+	res := make(chan int) // want "sending to res: function can return"
+	errc := make(chan error)
+	go func() {
+		v, err := work()
+		errc <- err
+		if v == 0 {
 			res <- v
 		}
 	}()
@@ -1224,7 +1258,7 @@ func okConnectedByLast() {
 	case <-b:
 	}
 	go func() {
-		if cond() {
+		if maybe() {
 			c <- 1
 		} else {
 			b <- 1

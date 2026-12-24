@@ -114,7 +114,7 @@ func TestNoGraph(t *testing.T) {
 }
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), Analyzer, "basic", "basic/command", "multisend", "twochannels")
+	analysistest.Run(t, analysistest.TestData(), Analyzer, "basic", "basic/command", "correlated", "multisend", "twochannels")
 }
 
 // TestDiagnostic checks the parts of a diagnostic that depend on positions.
@@ -256,10 +256,10 @@ func eitherSender() {
 // just exceeds it.
 func TestLimits(t *testing.T) {
 	// sequences returns a sender with n sequences: one is empty, and the others
-	// have four sends each.
-	sequences := func(n int) string {
+	// have four sends each. Two senders with different ids are independent.
+	sequences := func(n, id int) string {
 		var b strings.Builder
-		b.WriteString("\tgo func() {\n\t\tswitch number() {\n")
+		fmt.Fprintf(&b, "\tgo func() {\n\t\tswitch number(%d) {\n", id)
 		for i := range n - 1 {
 			fmt.Fprintf(&b, "\t\tcase %d:\n", i)
 			for bit := range 4 {
@@ -280,37 +280,62 @@ func TestLimits(t *testing.T) {
 		for i := range n {
 			fmt.Fprintf(&channels, "\tc%d := make(chan int)\n", i)
 			fmt.Fprintf(&sends, "\t\tc%d <- 1\n", i)
-			fmt.Fprintf(&closes, "\t\tif cond() {\n\t\t\tdefer close(c%d)\n\t\t}\n", i)
+			fmt.Fprintf(&closes, "\t\tif <-other {\n\t\t\tdefer close(c%d)\n\t\t}\n", i)
 		}
 		return channels.String() + "\tgo func() {\n\t\ta <- 1\n\t\tb <- 1\n" + sends.String() + closes.String() + "\t\tfor {\n\t\t}\n\t}()\n\tif cond() {\n\t\treturn\n\t}\n\t<-a\n"
 	}
 	// The channels a and b are judged separately in these functions. The walk
 	// has two states for the events of the channel, one for the end of the first
-	// block, and two for each branch. It starts again for each sequence.
+	// block, and two for each branch. It starts again for each sequence. A
+	// condition with a receive never agrees with another one.
 	const oneSequence = "\tgo func() { a <- 1 }()\n\tgo func() { b <- 1 }()\n"
 	const twoSequences = "\tgo func() {\n\t\tif cond() {\n\t\t\ta <- 1\n\t\t}\n\t}()\n\tgo func() { b <- 1 }()\n"
-	branches := func(n int) string { return strings.Repeat("\tif cond() {\n\t\tuse()\n\t}\n", n) }
+	branches := func(n int) string { return strings.Repeat("\tif <-other {\n\t\tuse()\n\t}\n", n) }
+	// correlated has n conditions that all matter again later, so there are 2^n
+	// states between the two parts.
+	correlated := func(n int) string {
+		var part strings.Builder
+		for i := range n {
+			fmt.Fprintf(&part, "\tif bits[%d] {\n\t\tuse()\n\t}\n", i)
+		}
+		return strings.Repeat(part.String(), 2)
+	}
+	// independent has n conditions that each matter only once.
+	independent := func(n int) string {
+		return strings.Replace(correlated(n), correlated(n)[:len(correlated(n))/2], "", 1)
+	}
+	// inSender returns a sender that first executes the statements.
+	inSender := func(stmts string) string {
+		return "\tgo func() {\n" + stmts + "\t\ta <- 1\n\t\tb <- 1\n\t}()\n"
+	}
 
 	var src strings.Builder
-	src.WriteString("package p\n\nfunc cond() bool\nfunc number() int\nfunc use()\n")
+	src.WriteString("package p\n\nfunc cond() bool\nfunc number(int) int\nfunc use()\n\nvar other chan bool\nvar bits []bool\n")
 	for _, test := range []struct {
 		name string
 		body string
 		want string // channels that are reported, of a and b
 	}{
-		{"okSixteenSequences", sequences(16), "ab"},
-		{"tooManySequences", sequences(17), ""},
-		{"farTooManySequences", "\tgo func() {\n" + strings.Repeat("\t\tif cond() {\n\t\t\ta <- 1\n\t\t} else {\n\t\t\tb <- 1\n\t\t}\n", 40) + "\t}()\n", ""},
+		{"okSixteenSequences", sequences(16, 1), "ab"},
+		{"tooManySequences", sequences(17, 1), ""},
+		{"farTooManySequences", "\tgo func() {\n" + strings.Repeat("\t\tif <-other {\n\t\t\ta <- 1\n\t\t} else {\n\t\t\tb <- 1\n\t\t}\n", 40) + "\t}()\n", ""},
 		{"eightSends", sends(8), "ab"},
 		{"tooManySends", sends(9), "b"},
-		{"combinations", sequences(4) + sequences(16), "ab"},
-		{"tooManyCombinations", sequences(5) + sequences(13), ""},
+		{"combinations", sequences(4, 1) + sequences(16, 2), "ab"},
+		{"tooManyCombinations", sequences(5, 1) + sequences(13, 2), ""},
 		{"deferred", deferred(5), "ab"},
 		{"tooManyDeferred", deferred(6), ""},
 		{"states", oneSequence + branches(4998), "ab"},
 		{"tooManyStates", oneSequence + branches(4999), ""},
 		{"statesOfTwoSequences", twoSequences + branches(2498), "ab"},
 		{"tooManyStatesOfTwoSequences", twoSequences + branches(2499), "b"},
+		{"correlated", oneSequence + correlated(8), "ab"},
+		{"tooManyCorrelated", oneSequence + correlated(12), ""},
+		{"independent", oneSequence + independent(20), "ab"},
+		{"statesInSender", inSender("\t\tbits := bits\n" + correlated(8)), "a"},
+		{"tooManyStatesInSender", inSender("\t\tbits := bits\n" + correlated(12)), ""},
+		{"sequencesWithFacts", inSender(correlated(3)), "a"},
+		{"tooManySequencesWithFacts", inSender(correlated(5)), ""},
 	} {
 		fmt.Fprintf(&src, "\nfunc %s() {\n", test.name)
 		for _, ch := range []string{"a", "b"} {
