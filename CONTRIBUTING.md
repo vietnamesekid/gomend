@@ -13,6 +13,7 @@ Open an issue with the smallest piece of Go code that shows the problem, the out
 | `registry.go` | The list of analyzers |
 | `cmd/gomend` | The `gomend` command. It contains no analysis logic |
 | `passes/<name>` | One analyzer per package |
+| `internal` | Packages that the analyzers share |
 
 An analyzer must not import another analyzer.
 
