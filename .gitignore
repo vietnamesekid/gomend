@@ -1,0 +1,44 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+# Leading slash: only the root binary, not cmd/gomend/
+/gomend
+/bin/
+/dist/
+
+# Tests, coverage, profiling
+*.test
+*.out
+*.prof
+coverage.*
+
+# Go workspace (local only)
+go.work
+go.work.sum
+
+# Dependencies (remove this line if you commit vendor/)
+/vendor/
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Local files
+/.local/
+/tmp/
+*.log
+.claude/settings.local.json
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
