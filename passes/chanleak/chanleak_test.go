@@ -114,7 +114,7 @@ func TestNoGraph(t *testing.T) {
 }
 
 func TestAnalyzer(t *testing.T) {
-	analysistest.Run(t, analysistest.TestData(), Analyzer, "basic", "basic/command", "correlated", "multisend", "twochannels")
+	analysistest.Run(t, analysistest.TestData(), Analyzer, "basic", "basic/command", "correlated", "loops", "multisend", "twochannels")
 }
 
 // TestDiagnostic checks the parts of a diagnostic that depend on positions.

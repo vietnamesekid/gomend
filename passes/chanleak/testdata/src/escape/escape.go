@@ -506,7 +506,7 @@ func closedByDeferInOwner() {
 }
 
 func closedByOtherGoroutine() {
-	ch := make(chan int)
+	ch := make(chan int) // want "^ch: sender of ch; sender of ch$"
 	go func() { ch <- 1 }()
 	go func() { close(ch) }()
 	<-ch

@@ -1650,9 +1650,9 @@ func badSendInSelectWithOneCase() {
 // Channels that the analyzer gives up because of another channel of the sender.
 
 // The sender of first also closes second.
-func silentOtherChannelClosed() {
-	first := make(chan int)
-	second := make(chan int)
+func badOtherChannelClosed() {
+	first := make(chan int)  // want "sending to first: function can return"
+	second := make(chan int) // want "sending to second: function can return"
 	go func() {
 		first <- 1
 		close(second)
@@ -1669,10 +1669,10 @@ func badOtherChannelNotClosed() {
 	go func() { second <- 1 }()
 }
 
-// Goroutines that are started repeatedly. The analyzer does not judge them yet.
+// Goroutines that are started repeatedly.
 
-func silentStartInLoop() {
-	ch := make(chan int)
+func badStartInLoop() {
+	ch := make(chan int) // want "sending to ch: function can return"
 	for range 3 {
 		go func() { ch <- 1 }()
 	}
@@ -1688,9 +1688,9 @@ func okStartAndReceiveInLoop() {
 
 // Each iteration of the outer loop has a new channel, but the inner loop does
 // not.
-func silentStartInInnerLoop() {
+func badStartInInnerLoop() {
 	for range 3 {
-		ch := make(chan int)
+		ch := make(chan int) // want "sending to ch: function can return"
 		for range 3 {
 			go func() { ch <- 1 }()
 		}

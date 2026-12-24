@@ -6,7 +6,7 @@
 // forever sending on a channel.
 //
 // The analyzer is under development. It does not yet understand goroutines that
-// are started in a loop and share a channel, or that send in a loop.
+// send in a loop.
 //
 // # Analyzer chanleak
 //
@@ -76,6 +76,29 @@
 // Without the return statement in the goroutine, it would send on res after an
 // error, when nothing receives any more, and res would be reported.
 //
+// A loop may start goroutines that send on the same channel. If another loop
+// receives the values and returns early, the goroutines whose values have not
+// been received leak:
+//
+//	func bad(list []string) error {
+//		errc := make(chan error)
+//		for _, x := range list {
+//			go func() { errc <- check(x) }()
+//		}
+//		for range list {
+//			if err := <-errc; err != nil {
+//				return err
+//			}
+//		}
+//		return nil
+//	}
+//
+// If the loop remembers the error and goes on, the function is correct. The
+// analyzer does not know how often a loop runs. It takes a loop that ends through
+// its own condition to have received everything, and a return, break or goto in
+// the loop to come too early. An exit that depends on a count, as in
+// "if n++; n == len(list) { return }", is not reported.
+//
 // It does not suggest a change, because it does not yet check whether a buffer
 // is the right one.
 //
@@ -89,12 +112,15 @@
 //
 // These cases are not analyzed yet:
 //
-//   - A goroutine that is started repeatedly for the same channel, or that
-//     sends in a loop.
-//   - A function that receives from the channel in a loop, unless each iteration
-//     has a new channel, or the function leaves the loop after the receive. How
-//     many values the loop receives is not known. A range loop over the channel
-//     is analyzed if a goroutine closes the channel.
+//   - A goroutine that sends in a loop.
+//   - A function that receives repeatedly in a loop without a condition of its
+//     own, as in "for {", or in a range loop over a channel that no goroutine
+//     closes. When such a loop ends is not known.
+//   - A goroutine that a loop starts repeatedly for the same channel, if it can
+//     send twice or closes a channel, if only some of its channels are new in
+//     each iteration, or if the loop that starts it also receives.
+//   - A function that starts goroutines in a loop and receives from their channel
+//     outside a loop, or only once, as when the first result is enough.
 //   - A goroutine that also sends on or closes a channel that is not analyzed
 //     itself, such as a buffered one.
 //   - A goroutine that is not started by a go statement with a function literal,
@@ -115,6 +141,13 @@
 //     that tests ctx.Err() != nil before it starts the goroutine, and returns if
 //     ctx.Err() != nil after that, is not reported. A condition in a loop can
 //     have another result each time.
+//   - A loop that ends through its own condition may have received too little,
+//     for example because it goes on after a timeout.
+//   - A return that depends on a count is not reported, even if the count is
+//     wrong, or is meant to be lower, as when a majority is enough. That includes
+//     conditions such as "len(list) == 0" after goroutines were started in a loop.
+//   - If a loop starts goroutines that send on a channel, and another goroutine
+//     closes it, the close is taken to come after all sends.
 //   - A goroutine that is started in each iteration of a loop, with a new channel,
 //     is taken to do the same with the channel each time. If an earlier condition
 //     rules that out, a leak in a later iteration is not seen.
@@ -169,6 +202,18 @@
 //     "a && b" and "b && a". From "a && b" the analyzer learns about a and b
 //     only if it is true, and from "a || b" only if it is false.
 //
-// It also does not see that a function never gets past a receive from such a
-// separate channel, because nothing more is sent on it.
+// It also does not see
+//
+//   - that a function never gets past a receive from such a separate channel,
+//     because nothing more is sent on it;
+//   - that a loop has at least one iteration, as in "for range 2";
+//   - that a condition with a call, a field or a variable that another function
+//     can change has the same result each time, if a loop evaluates it again, or
+//     if it is in a goroutine that a loop starts repeatedly;
+//   - that a goroutine sees a later value of a captured variable, if the loop that
+//     starts it assigns the variable again, which is a data race;
+//   - that everything has been received when a function leaves a loop, if it knows
+//     that in another way than from a count. Examples are
+//     "if complete() { return }", a value that is known to be the last one, and a
+//     channel that is closed when all goroutines are done.
 package chanleak

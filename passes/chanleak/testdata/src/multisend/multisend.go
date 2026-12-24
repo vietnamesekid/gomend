@@ -618,7 +618,7 @@ func badOtherSenderWithoutClose() {
 	go func() { ch <- 2 }()
 }
 
-// Receives in a loop. The number of them is not known, so the analyzer gives up.
+// Receives in a loop.
 
 func okReceiveInCountedLoop() {
 	ch := make(chan int)
@@ -629,8 +629,8 @@ func okReceiveInCountedLoop() {
 	}
 }
 
-func missedReturnInCountedLoop() {
-	ch := make(chan int)
+func badReturnInCountedLoop() {
+	ch := make(chan int) // want "sending to ch: function can return"
 	go func() { ch <- 1 }()
 	go func() { ch <- 2 }()
 	for range 2 {
@@ -650,9 +650,8 @@ func badReturnWithoutLoop() {
 	<-ch
 }
 
-// This is a leak however often the loop receives, but the analyzer has given up.
-func missedReturnBeforeLoop() {
-	ch := make(chan int)
+func badReturnBeforeLoop() {
+	ch := make(chan int) // want "sending to ch: function can return"
 	go func() { ch <- 1 }()
 	go func() { ch <- 2 }()
 	if cond() {
