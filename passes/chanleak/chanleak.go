@@ -37,9 +37,9 @@ var Analyzer = &analysis.Analyzer{
 
 func run(pass *analysis.Pass) (any, error) {
 	r := report.New(pass)
-	list := collect(pass)
-	leaks := findLeaks(pass.TypesInfo, list)
-	for _, cand := range list {
+	cands := collect(pass)
+	leaks := findLeaks(pass.TypesInfo, cands)
+	for _, cand := range cands {
 		l := leaks[cand.ch]
 		if l == nil {
 			continue

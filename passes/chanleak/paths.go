@@ -143,9 +143,9 @@ func (l *leak) before(other *leak) bool {
 
 // findLeaks returns the leaks of the candidates of a package, by channel. If a
 // channel can leak in several ways, the result has the first one.
-func findLeaks(info *types.Info, list []*candidate) map[*types.Var]*leak {
+func findLeaks(info *types.Info, cands []*candidate) map[*types.Var]*leak {
 	leaks := make(map[*types.Var]*leak)
-	for _, c := range components(list) {
+	for _, c := range components(cands) {
 		all := findLeaksOf(info, c, false)
 		if len(all) == 0 {
 			continue
@@ -168,18 +168,17 @@ func findLeaksOf(info *types.Info, component []*candidate, compare bool) map[*ty
 }
 
 // components divides the candidates into groups that have no sender in common.
-func components(list []*candidate) [][]*candidate {
+func components(cands []*candidate) [][]*candidate {
 	var groups [][]*candidate
-	for _, cand := range list {
+	for _, cand := range cands {
+		shared := func(s *sender) bool { return slices.Contains(cand.senders, s) }
+		connected := func(other *candidate) bool { return slices.ContainsFunc(other.senders, shared) }
+
 		joined := []*candidate{cand}
 		groups = slices.DeleteFunc(groups, func(group []*candidate) bool {
-			for _, other := range group {
-				for _, s := range other.senders {
-					if slices.Contains(cand.senders, s) {
-						joined = append(joined, group...)
-						return true
-					}
-				}
+			if slices.ContainsFunc(group, connected) {
+				joined = append(joined, group...)
+				return true
 			}
 			return false
 		})

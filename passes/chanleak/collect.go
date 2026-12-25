@@ -114,40 +114,38 @@ func collect(pass *analysis.Pass) []*candidate {
 		graphs:  make(map[ast.Node]*flow.Graph),
 		senders: make(map[*ast.GoStmt]*sender),
 	}
-	var list []*candidate
+	var cands []*candidate
 	root := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector).Root()
 	for call := range root.Preorder((*ast.CallExpr)(nil)) {
 		if ch := c.definedBy(call); ch != nil {
 			if cand := c.candidate(ch, call); cand != nil {
-				list = append(list, cand)
+				cands = append(cands, cand)
 			}
 		}
 	}
-	return pruneGroups(list)
+	return pruneGroups(cands)
 }
 
 // pruneGroups removes the candidates with a sender that sends on or closes a
 // channel that is not in the list. Each removal can cause others.
-func pruneGroups(list []*candidate) []*candidate {
+func pruneGroups(cands []*candidate) []*candidate {
 	known := make(map[*types.Var]bool)
-	for _, cand := range list {
+	for _, cand := range cands {
 		known[cand.ch] = true
 	}
+	unknown := func(ch *types.Var) bool { return !known[ch] }
+	incomplete := func(s *sender) bool { return slices.ContainsFunc(s.channels, unknown) }
 	for {
-		n := len(list)
-		list = slices.DeleteFunc(list, func(cand *candidate) bool {
-			for _, s := range cand.senders {
-				for _, ch := range s.channels {
-					if !known[ch] {
-						delete(known, cand.ch)
-						return true
-					}
-				}
+		n := len(cands)
+		cands = slices.DeleteFunc(cands, func(cand *candidate) bool {
+			if slices.ContainsFunc(cand.senders, incomplete) {
+				delete(known, cand.ch)
+				return true
 			}
 			return false
 		})
-		if len(list) == n {
-			return list
+		if len(cands) == n {
+			return cands
 		}
 	}
 }
